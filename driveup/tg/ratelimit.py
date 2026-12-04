@@ -21,24 +21,36 @@ class FloodGate:
         self.min_pct = min_pct
         self._last: dict[int, float] = {}
         self._last_pct: dict[int, float] = {}
+        self._blocked_until: dict[int, float] = {}
         self.edits = 0
         self.skipped = 0
         self.floodwaits = 0
 
     def should_send(self, chat_id: int, pct: float = 0.0, force: bool = False) -> bool:
         now = time.monotonic()
+        if now < self._blocked_until.get(chat_id, 0):
+            self.skipped += 1
+            return False
         last = self._last.get(chat_id, 0.0)
         if not force:
             if now - last < self.min_gap:
                 self.skipped += 1
                 return False
-            if abs(pct - self._last_pct.get(chat_id, -100.0)) < self.min_pct and pct < 100:
+            # A periodic truthful heartbeat keeps long stalls/waits visible,
+            # without bypassing the per-chat minimum edit interval.
+            if (now - last < 8.0 and abs(pct - self._last_pct.get(chat_id, -100.0)) < self.min_pct and pct < 100):
                 self.skipped += 1
                 return False
         self._last[chat_id] = now
         self._last_pct[chat_id] = pct
         self.edits += 1
         return True
+
+    def block(self, chat_id: int, seconds: float) -> None:
+        self._blocked_until[chat_id] = max(self._blocked_until.get(chat_id, 0), time.monotonic() + seconds + 1)
+
+    def blocked(self, chat_id: int) -> bool:
+        return time.monotonic() < self._blocked_until.get(chat_id, 0)
 
     def mark(self, chat_id: int, pct: float = 0.0) -> None:
         now = time.monotonic()
@@ -64,7 +76,7 @@ async def safe_edit(bot, chat_id: int, message_id: int, text: str,
             except TelegramBadRequest as e:
                 msg = str(e).lower()
                 if "message is not modified" in msg:
-                    return False
+                    return True
                 if "no text in the message" in msg or "message can't be edited" in msg:
                     return False
                 raise
@@ -74,9 +86,10 @@ async def safe_edit(bot, chat_id: int, message_id: int, text: str,
             if wait and attempt == 1:
                 if gate is not None:
                     gate.floodwaits += 1
-                log.info("FloodWait %ss on chat %s — sleeping", wait, chat_id)
-                await asyncio.sleep(wait + 1)
-                continue
+                if gate is not None:
+                    gate.block(chat_id, wait)
+                log.warning("Telegram edit rate-limited for %ss; suppressing progress edits", wait)
+                return False
             log.debug("edit failed: %s", e)
             return False
     return False
