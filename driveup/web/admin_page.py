@@ -405,8 +405,14 @@ async function openUser(id) {
         await api('/admin/api/users/' + id + '/unlock', { method:'POST' });
         toast('Unlocked', 'ok');
       } else if (act === 'plan') {
-        const days = Number(prompt('Days?', '30') || 30);
-        const plan = prompt('Plan id?', 'pro') || 'pro';
+        const daysInput = prompt('Days? (1–3650)', '30');
+        if (daysInput === null) return;
+        const days = Number(daysInput);
+        if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error('Days must be between 1 and 3650');
+        const planInput = prompt('Plan ID?', 'max');
+        if (planInput === null) return;
+        const plan = planInput.trim();
+        if (!plan) throw new Error('Plan ID is required');
         await api('/admin/api/users/' + id + '/plan',
           { method:'POST', body:{ plan_id: plan, days } });
         toast('Plan granted', 'ok');

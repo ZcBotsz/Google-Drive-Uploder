@@ -138,7 +138,7 @@ async def run() -> int:
     access = Access(db, cfg, bot=bot)
     worker = Worker(db=db, cfg=cfg, accounts=accounts, bot=bot, hub=hub)
     worker.paused_global = False
-    fg = FloodGate()
+    fg = FloodGate(min_gap=8.0)
 
     app = BotApp(bot=bot, dp=None, db=db, cfg=cfg, access=access, accounts=accounts,
                  worker=worker, hub=hub, fg=fg)
@@ -247,22 +247,14 @@ async def _watch_conflicts(bot, poll_task: asyncio.Task, cfg) -> None:
         try:
             if getattr(bot.session, "conflict_seen", False):
                 warned = True
-                log.error(
-                    "BOT TOKEN IS IN USE BY ANOTHER PROCESS (Telegram 409 Conflict). "
-                    "Only one instance may poll a token. Fix: Railway/Render → "
-                    "Replicas = 1, stop any other deployment, and make sure no "
-                    "other machine is running this bot with the same BOT_TOKEN. "
-                    "Updates will be dropped until the duplicate is stopped.")
-                bot.session.conflict_seen = False       # report once per burst
+                log.error("Telegram getUpdates returned 409: inspect the exact error and check for competing pollers or webhook conflicts. This can also occur during a service restart.")
+                bot.session.conflict_seen = False
                 with contextlib.suppress(Exception):
-                    await bot.send_message(
-                        cfg.owner_id,
-                        "⚠️ <b>Two bot instances are running</b>\n\n"
-                        "Telegram refused to deliver updates (<code>409 Conflict</code>) "
-                        "because another process is polling the same token.\n\n"
-                        "Fix: set <b>Replicas = 1</b> and stop any other deployment "
-                        "using this token. Then send /start again.",
-                        parse_mode="HTML")
+                    await bot.send_message(cfg.owner_id,
+                        "⚠️ <b>Telegram polling conflict</b>\n\n"
+                        "Telegram returned 409 for getUpdates. Check logs and other deployments "
+                        "using this token. A conflict can also be temporary during a restart. "
+                        "Do not post your bot token.", parse_mode="HTML")
         except Exception:                                  # noqa: BLE001
             pass
 
