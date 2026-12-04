@@ -21,9 +21,8 @@ services:
   # private network. rw = this one may also receive inbound requests.
   - type: pserv
     name: driveup-tg-api
-    runtime: image
-    image:
-      url: ghcr.io/gramiojs/telegram-bot-api:latest
+    runtime: docker
+    dockerfilePath: ./Dockerfile.tg-api
     plan: starter                      # a disk cannot attach to a free instance
     region: singapore                  # MUST match the bot's region
     disk:
@@ -39,6 +38,10 @@ services:
         value: "1"                     # lifts the 20 MB ceiling
       - key: FILE_SERVER
         value: "1"                     # serves the files to us on 8080
+      - key: TG_API_CLEAN_AGE_MIN
+        value: "30"                    # auto-delete cached media older than 30 min
+      - key: TG_API_CLEAN_INTERVAL_SEC
+        value: "300"                   # run cleanup every 5 min
       # The image listens on its API port 8081 and file port 8080 by default.
       # Do not define PORT here; Render reserves/injects that variable for web services.
 
@@ -108,6 +111,10 @@ services:
       # Render injects PORT for the web service; the app reads it automatically.
       - key: DB_PATH
         value: /app/data/driveup.sqlite3
+      - key: MONGODB_URI
+        sync: false                    # optional: MongoDB Atlas URI for plans/logins/channels
+      - key: MONGODB_DB
+        value: driveup
       - key: TEMP_DIR
         value: /app/data/tmp
       - key: DOWNLOAD_DIR

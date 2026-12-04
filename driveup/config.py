@@ -129,7 +129,12 @@ class Settings:
     login_widget_bot_username: str = field(default_factory=lambda: _s("BOT_USERNAME"))
 
     # ── Storage ───────────────────────────────────────────────────────────
-    db_path: str = field(default_factory=lambda: _s("DB_PATH", "data/driveup.sqlite3"))
+    db_path: str = field(default_factory=lambda: _s(
+        "DB_PATH",
+        "/app/data/driveup.sqlite3" if os.path.isdir("/app/data") else "data/driveup.sqlite3",
+    ))
+    mongodb_uri: str = field(default_factory=lambda: _s("MONGODB_URI") or _s("MONGO_URI"))
+    mongodb_db: str = field(default_factory=lambda: _s("MONGODB_DB", "driveup"))
     temp_dir: str = field(default_factory=lambda: _s("TEMP_DIR", "data/tmp"))
     download_dir: str = field(default_factory=lambda: _s("DOWNLOAD_DIR", "data/downloads"))
 

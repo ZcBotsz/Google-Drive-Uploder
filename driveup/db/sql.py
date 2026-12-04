@@ -288,6 +288,11 @@ class Database:
 
     async def close(self) -> None:
         if self.conn:
+            try:
+                await self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                await self.conn.commit()
+            except Exception:                             # noqa: BLE001
+                pass
             await self.conn.close()
             self.conn = None
 

@@ -72,6 +72,28 @@ def setup_logging() -> None:
     logging.getLogger("aiogram.event").setLevel(logging.WARNING)
 
 
+def _cleanup_stale_files(dirs: list[str], max_age_sec: float = 1800.0) -> int:
+    """Remove leftover download/temp files older than max_age_sec."""
+    now = time.time()
+    removed = 0
+    for d in dirs:
+        if not d:
+            continue
+        root = Path(d)
+        if not root.is_dir():
+            continue
+        for p in root.rglob("*"):
+            if not p.is_file():
+                continue
+            try:
+                if now - p.stat().st_mtime > max_age_sec:
+                    p.unlink(missing_ok=True)
+                    removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 async def sweep_loop(db: Database) -> None:
     while True:
         try:
@@ -79,6 +101,9 @@ async def sweep_loop(db: Database) -> None:
             removed = await db.sweep()
             if any(removed.values()):
                 log.debug("TTL sweep: %s", removed)
+            cleaned = _cleanup_stale_files([cfg.download_dir, cfg.temp_dir], max_age_sec=1800.0)
+            if cleaned:
+                log.info("Cleaned %s stale file(s) from downloads/tmp", cleaned)
         except asyncio.CancelledError:
             return
         except Exception as e:                             # noqa: BLE001
@@ -122,11 +147,16 @@ async def run() -> int:
     Path(cfg.temp_dir).mkdir(parents=True, exist_ok=True)
     Path(cfg.download_dir).mkdir(parents=True, exist_ok=True)
 
+    from .db.mongo_sync import MongoSync
+    mongo = MongoSync(cfg.mongodb_uri, cfg.mongodb_db, cfg.db_path)
+    if mongo.enabled:
+        await mongo.restore_if_needed()
+
     db = Database(cfg.db_path)
     await db.connect()
     await db.sweep()
     await repo.seed_plans(db, cfg)
-    log.info("database ready at %s", cfg.db_path)
+    log.info("database ready at %s%s", cfg.db_path, " (+ MongoDB sync)" if mongo.enabled else "")
 
     accounts = AccountManager(db, cfg)
 
@@ -138,7 +168,8 @@ async def run() -> int:
     access = Access(db, cfg, bot=bot)
     worker = Worker(db=db, cfg=cfg, accounts=accounts, bot=bot, hub=hub)
     worker.paused_global = False
-    fg = FloodGate(min_gap=8.0)
+    fg = FloodGate(min_gap=3.0, min_pct=1.0)
+    worker.fg = fg
 
     app = BotApp(bot=bot, dp=None, db=db, cfg=cfg, access=access, accounts=accounts,
                  worker=worker, hub=hub, fg=fg)
@@ -206,12 +237,15 @@ async def run() -> int:
 
     poll = asyncio.create_task(dp.start_polling(bot, handle_signals=False), name="polling")
     watcher = asyncio.create_task(_watch_conflicts(bot, poll, cfg), name="conflict-watch")
+    mongo_task = asyncio.create_task(mongo.loop(60.0), name="mongo-sync") if mongo.enabled else None
     try:
         await stop.wait()
     finally:
         log.info("shutting down — persisting state")
         watcher.cancel()
         poll.cancel()
+        if mongo_task:
+            mongo_task.cancel()
         await worker.stop()
         sweeper.cancel()
         with contextlib.suppress(Exception):
@@ -221,6 +255,10 @@ async def run() -> int:
         await accounts.close()
         with contextlib.suppress(Exception):
             await db.close()
+        if mongo.enabled:
+            with contextlib.suppress(Exception):
+                await mongo.backup_now()
+            mongo.close()
         log.info("bye")
     return 0
 

@@ -10,20 +10,19 @@ from typing import Iterable, Optional
 from ...core.naming import human_size
 from ...strings import esc, sc
 
-# ASCII progress glyphs render consistently in Telegram Desktop, Android and
-# web fonts (the previous block/braille glyphs showed as empty boxes on some phones).
-BAR_FULL = "#"
-BAR_EMPTY = "-"
-SPINNER = "|/-\\"
+# Sleek Unicode block progress glyphs that render cleanly in Telegram mobile/desktop.
+BAR_FULL = "█"
+BAR_EMPTY = "░"
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 STYLES = {
-    "classic": (BAR_FULL, BAR_EMPTY),
-    "striped": ("=", "."),
-    "glow": ("#", "-"),
-    "segmented": ("=", "."),
+    "classic": ("█", "░"),
+    "striped": ("▓", "░"),
+    "glow": ("▰", "▱"),
+    "segmented": ("▰", "▱"),
 }
 
-HEADS = "><"
-PULSE = "|/-\\"
+HEADS = "▰▶"
+PULSE = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 DOTS = "..."
 
 # A tiny zip-file "runner" that walks along under the bars, frame by frame.

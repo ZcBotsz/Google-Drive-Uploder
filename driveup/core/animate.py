@@ -136,6 +136,6 @@ def start_for(worker, state, chat_id: int, message_id: int) -> Animator:
     """Create and start an animator for a job, reusing the worker's gate."""
     anim = Animator(worker.bot, state, chat_id=chat_id, message_id=message_id,
                     cfg=worker.cfg, gate=getattr(worker, "fg", None),
-                    tick=getattr(worker.cfg, "progress_tick", 0.5))
+                    tick=max(1.5, float(getattr(worker.cfg, "progress_tick", 1.5))))
     anim.start()
     return anim
