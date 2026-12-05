@@ -13,6 +13,7 @@ this works against both the cloud Bot API and a local Bot API server
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import shutil
@@ -29,6 +30,32 @@ CHUNK = 256 * 1024
 
 class DownloadError(RuntimeError):
     """Telegram refused or broke the transfer."""
+
+
+async def _get_file_with_retry(bot, file_id: str, attempts: int = 3):
+    """Call bot.get_file(file_id) with short retries on transient local-API errors."""
+    last_err: BaseException | None = None
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            return await bot.get_file(file_id)
+        except Exception as e:                             # noqa: BLE001
+            last_err = e
+            msg = str(e).lower()
+            transient = (
+                "temporarily unavailable" in msg
+                or "timed out" in msg
+                or "timeout" in msg
+                or "connection" in msg
+                or "bad gateway" in msg
+                or "service unavailable" in msg
+            )
+            if not transient or attempt >= attempts:
+                raise
+            delay = min(10, 2 * attempt)
+            log.warning("get_file(%s) transient error (attempt %s/%s), retrying in %ss: %s",
+                        file_id[:12], attempt, attempts, delay, e)
+            await asyncio.sleep(delay)
+    raise last_err  # pragma: no cover
 
 
 def file_url(bot, file_path: str) -> str:
@@ -97,7 +124,7 @@ async def download_to_file(
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".part")
 
-    file = await bot.get_file(file_id)
+    file = await _get_file_with_retry(bot, file_id)
     file_path = getattr(file, "file_path", "") or ""
     total = int(getattr(file, "file_size", 0) or 0)
 
@@ -112,14 +139,14 @@ async def download_to_file(
     # Even better, when the local server put the bytes on a disk we can reach,
     # just read them — no HTTP copy through the same box.
     if os.path.isabs(file_path) and os.path.exists(file_path):
-        if progress:
-            out = progress(total or os.path.getsize(file_path), total)
-            if hasattr(out, "__await__"):
-                await out
         try:
             os.replace(file_path, path)      # same filesystem: atomic move
         except OSError:
             shutil.move(file_path, path)     # different mount: copy + unlink
+        if progress:
+            out = progress(path.stat().st_size, total or path.stat().st_size)
+            if hasattr(out, "__await__"):
+                await out
         return {"path": str(path), "size": path.stat().st_size,
                 "file_path": url_path}
 
@@ -145,7 +172,7 @@ async def stream_file_id(bot, file_id: str, *, progress: Progress = None,
                          should_stop: ShouldStop = None,
                          timeout: int = 3600) -> AsyncIterator[bytes]:
     """Stream a Telegram file straight into the uploader — no disk at all."""
-    file = await bot.get_file(file_id)
+    file = await _get_file_with_retry(bot, file_id)
     file_path = getattr(file, "file_path", "") or ""
     total = int(getattr(file, "file_size", 0) or 0)
     # same absolute-path caveat as download_to_file(): strip the leading slash
@@ -219,11 +246,19 @@ def file_server_url(bot, local_path: str, work_dir: str) -> str:
     # does not work".
     base = _with_file_port(base, getattr(bot, "api_port", ""),
                            getattr(bot, "files_port", ""))
-    rel = local_path
-    prefix = (work_dir or "").rstrip("/")
-    if prefix and rel.startswith(prefix):
-        rel = rel[len(prefix):]
-    return f"{base}/{rel.lstrip('/')}"
+    if "://" not in base:
+        scheme = "http" if (":" in base.split("/")[0]) else "https"
+        base = f"{scheme}://{base}"
+    # Callers may already have removed the leading slash from Telegram's
+    # absolute local-API path. Normalize both sides before stripping the work
+    # directory; otherwise the server is asked for
+    # /var/lib/telegram-bot-api/<bot>/documents/... under an nginx root that is
+    # already /var/lib/telegram-bot-api, producing a 404.
+    rel = (local_path or "").lstrip("/")
+    prefix = (work_dir or "").strip("/")
+    if prefix and (rel == prefix or rel.startswith(prefix + "/")):
+        rel = rel[len(prefix):].lstrip("/")
+    return f"{base}/{rel}"
 
 
 def remote_path_for(bot, file_path: str, work_dir: str) -> str:

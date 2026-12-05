@@ -16,15 +16,23 @@ def _uid() -> str:
 async def upsert_user(db: Database, user_id: int, name: str = "", username: str = "",
                       lang: str = "") -> dict:
     now = time.time()
-    row = await db.one("SELECT * FROM users WHERE user_id=?", (user_id,))
-    if row is None:
-        await db.x("INSERT INTO users(user_id,name,username,first_seen,last_seen,lang) VALUES(?,?,?,?,?,?)",
-                   (user_id, name, username, now, now, lang or "en"))
-        await db.x("INSERT INTO daily_stats(day,new_users) VALUES(date('now','localtime'),1) "
-                   "ON CONFLICT(day) DO UPDATE SET new_users=new_users+1")
-    else:
-        await db.x("UPDATE users SET name=?, username=?, last_seen=?, lang=? WHERE user_id=?",
-                   (name or row["name"], username or row["username"], now, "en", user_id))
+    # Atomic insert-or-update avoids concurrent Telegram updates racing on first use.
+    # RETURNING tells us whether this invocation inserted a new user, without a
+    # separate SELECT/INSERT race.
+    assert db.conn
+    cursor = await db.conn.execute(
+        "INSERT INTO users(user_id,name,username,first_seen,last_seen,lang) "
+        "VALUES(?,?,?,?,?,?) ON CONFLICT(user_id) DO NOTHING RETURNING user_id",
+        (user_id, name, username, now, now, lang or "en"))
+    inserted = await cursor.fetchone()
+    await cursor.close()
+    if inserted:
+        await db.conn.execute("INSERT INTO daily_stats(day,new_users) VALUES(date('now','localtime'),1) "
+                              "ON CONFLICT(day) DO UPDATE SET new_users=new_users+1")
+    await db.conn.execute("UPDATE users SET name=CASE WHEN ? != '' THEN ? ELSE name END, "
+                          "username=CASE WHEN ? != '' THEN ? ELSE username END, last_seen=?, lang='en' "
+                          "WHERE user_id=?", (name, name, username, username, now, user_id))
+    await db.conn.commit()
     got = await db.one("SELECT * FROM users WHERE user_id=?", (user_id,))
     got["settings"] = loads(got.get("settings"), {})
     return got

@@ -147,12 +147,12 @@ async def next_pending_item(db: Database, job_id: str) -> Optional[dict]:
 async def set_item(db: Database, item_id: str, **fields: Any) -> None:
     if not fields:
         return
+    if fields.get("state") == "done":
+        fields.setdefault("finished_at", time.time())
     parts, params = [], []
     for k, v in fields.items():
         if k in ("tg", "drive"):
             v = dumps(v)
-        elif k == "state" and v == "done":
-            fields.setdefault("finished_at", time.time())
         parts.append(f"{k}=?")
         params.append(v)
     params.append(item_id)
@@ -169,10 +169,13 @@ async def reorder_items(db: Database, job_id: str, order: List[str]) -> None:
 
 
 async def retry_failed(db: Database, job_id: str) -> int:
-    rows = await db.q("SELECT id FROM job_items WHERE job_id=? AND state='failed'", (job_id,))
+    rows = await db.q("SELECT id, drive FROM job_items WHERE job_id=? AND state='failed'", (job_id,))
     for r in rows:
+        drive = loads(r.get("drive"), {})
+        # Retain the completed file ID when only its protection step failed.
+        keep = drive if drive.get("file_id") and drive.get("protection_pending") else {}
         await db.x("UPDATE job_items SET state='pending', error='', attempts=0, bytes_done=0, "
-                   "drive=? WHERE id=?", (dumps({}), r["id"]))
+                   "drive=? WHERE id=?", (dumps(keep), r["id"]))
     return len(rows)
 
 

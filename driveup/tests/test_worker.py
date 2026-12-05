@@ -424,3 +424,173 @@ async def test_successful_upload_is_logged_and_mirrored_to_configured_channels(e
                for m in bot.sent)
     assert any(m["chat_id"] == "-100222" and "Drive upload complete" in m["text"]
                for m in bot.sent)
+
+@pytest.mark.asyncio
+async def test_manual_tree_end_to_end_creates_empty_and_nested_folders(env):
+    job_id = await make_job(env, [('root.bin', b'a'*100), ('child.bin', b'b'*100), ('nested.bin', b'c'*100)], template='{original}.{ext}')
+    db, worker = env['db'], env['worker']
+    items = await repo.items_of(db, job_id)
+    split = {'mode': 'tree', 'folders': [['Course'], ['Course', 'Module'], ['Empty']],
+             'plan': {items[0]['id']: [], items[1]['id']: ['Course'], items[2]['id']: ['Course', 'Module']}}
+    await repo.update_job(db, job_id, destination={'folder_id':'root', 'path':'My Drive', 'split':split}, status='queued')
+    worker.spawn(job_id)
+    job = await wait_done(worker, job_id, db)
+    assert job['status'] == 'done'
+    assert all(item['state'] == 'done' for item in await repo.items_of(db, job_id))
+    files = {f['name']: f for f in env['fd'].files.values()}
+    assert files['Course']['parents'] == ['root']
+    assert files['Module']['parents'] == [files['Course']['id']]
+    assert files['Empty']['parents'] == ['root']
+    assert files['root.bin']['parents'] == ['root']
+    assert files['child.bin']['parents'] == [files['Course']['id']]
+    assert files['nested.bin']['parents'] == [files['Module']['id']]
+
+@pytest.mark.asyncio
+async def test_manual_tree_same_names_different_folders_not_skipped(env):
+    job_id = await make_job(env, [('same.bin', b'a'*100), ('same.bin', b'b'*100)], template='{original}.{ext}', policy='skip')
+    db, worker = env['db'], env['worker']
+    items = await repo.items_of(db, job_id)
+    split = {'mode':'tree', 'folders':[['A'], ['B']], 'plan':{items[0]['id']:['A'], items[1]['id']:['B']}}
+    await repo.update_job(db, job_id, destination={'folder_id':'root','split':split}, status='queued')
+    worker.spawn(job_id)
+    await wait_done(worker, job_id, db)
+    assert [i['state'] for i in await repo.items_of(db,job_id)] == ['done','done']
+    assert len([f for f in env['fd'].files.values() if f['name'] == 'same.bin']) == 2
+
+@pytest.mark.asyncio
+async def test_one_completion_message_when_existing_status_can_be_edited(env):
+    job_id = await make_job(env, [('one.bin', b'a'*100)])
+    db, worker, bot = env['db'], env['worker'], env['bot']
+    await repo.update_job(db, job_id, status='queued', status_message={'chat_id':env['uid'], 'message_id':55})
+    worker.spawn(job_id)
+    await wait_done(worker, job_id, db)
+    await worker._jobs[job_id]
+    from driveup.bot.ui.cards import summary_card
+    prefix = "Upload finished"
+    edits = [e for e in bot.edits if e['chat_id'] == env['uid'] and prefix in e['text']]
+    sends = [m for m in bot.sent if m['chat_id'] == env['uid'] and prefix in m['text']]
+    assert len(edits) == 1 and not sends
+
+@pytest.mark.asyncio
+async def test_completion_falls_back_to_one_send_without_status_message(env):
+    job_id = await make_job(env, [('one.bin', b'a'*100)])
+    db, worker, bot = env['db'], env['worker'], env['bot']
+    await repo.update_job(db, job_id, status='queued')
+    worker.spawn(job_id)
+    await wait_done(worker, job_id, db)
+    await worker._jobs[job_id]
+    from driveup.bot.ui.cards import summary_card
+    prefix = "Upload finished"
+    sends = [m for m in bot.sent if m['chat_id'] == env['uid'] and prefix in m['text']]
+    assert len(sends) == 1
+
+@pytest.mark.asyncio
+async def test_upload_and_manual_tree_inside_shared_folder(env):
+    shared = env['fd'].add_folder('Shared with me folder')
+    env['fd'].files[shared]['sharedWithMe'] = True
+    env['fd'].files[shared]['capabilities'] = {'canAddChildren': True}
+    job_id = await make_job(env, [('video.mp4', b'video-bytes'*20)], template='{original}.{ext}')
+    db, worker = env['db'], env['worker']
+    item = (await repo.items_of(db, job_id))[0]
+    dest = {'folder_id': shared, 'path': 'Shared with me folder', 'split': {
+        'mode':'tree', 'folders':[['Course'], ['Course', 'Chapter']],
+        'plan':{item['id']:['Course','Chapter']}}}
+    await repo.update_job(db,job_id, destination=dest, status='queued')
+    worker.spawn(job_id)
+    job = await wait_done(worker,job_id,db)
+    assert job['status']=='done'
+    records = {f['name']:f for f in env['fd'].files.values()}
+    assert records['Course']['parents']==[shared]
+    assert records['Chapter']['parents']==[records['Course']['id']]
+    assert records['video.mp4']['parents']==[records['Chapter']['id']]
+
+@pytest.mark.asyncio
+async def test_manual_tree_uploads_to_two_existing_folders_without_creating_new(env):
+    shared = env['fd'].add_folder('Shared')
+    mine = env['fd'].add_folder('Mine')
+    env['fd'].files[shared]['sharedWithMe'] = True
+    job_id = await make_job(env, [('a.mp4',b'a'*100),('b.mp4',b'b'*100),('c.mp4',b'c'*100)], template='{original}.{ext}')
+    db, worker = env['db'], env['worker']
+    items = await repo.items_of(db, job_id)
+    split = {'mode':'tree','folders':[], 'plan':{i['id']:[] for i in items},
+             'existing_plan':{items[0]['id']:shared,items[1]['id']:mine},
+             'existing_folders':{shared:'Shared',mine:'Mine'}}
+    await repo.update_job(db,job_id,destination={'folder_id':'root','path':'My Drive','split':split},status='queued')
+    worker.spawn(job_id)
+    job = await wait_done(worker,job_id,db)
+    assert job['status']=='done'
+    assert all(i['state']=='done' for i in await repo.items_of(db,job_id))
+    files = {f['name']:f for f in env['fd'].files.values()}
+    assert files['a.mp4']['parents']==[shared]
+    assert files['b.mp4']['parents']==[mine]
+    assert files['c.mp4']['parents']==['root']
+    assert not [call for call in env['fd'].calls if call[0]=='create']
+
+async def test_temporary_api_outage_retries_same_item(env, monkeypatch):
+    from aiogram.exceptions import TelegramNetworkError
+    from aiogram.methods import GetMe
+    worker, db = env['worker'], env['db']
+    job_id = await make_job(env, [('recover.txt', b'recovery')])
+    original = worker._process_item
+    attempts = []
+    async def flaky(*args, **kwargs):
+        attempts.append(args[1]['id'])
+        if len(attempts) == 1:
+            raise TelegramNetworkError(method=GetMe(), message='offline')
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(worker, '_process_item', flaky)
+    await repo.update_job(db, job_id, status='queued')
+    worker.spawn(job_id)
+    job = await wait_done(worker, job_id, db, timeout=20)
+    assert job['status'] == 'done'
+    items = await repo.items_of(db, job_id)
+    assert items[0]['state'] == 'done'
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+
+async def test_start_does_not_resume_intentionally_paused_job(env):
+    worker, db = env['worker'], env['db']
+    job_id = await make_job(env, [('pause.txt', b'paused')])
+    await repo.update_job(db, job_id, status='paused')
+    await worker.start()
+    await asyncio.sleep(.1)
+    assert (await repo.get_job(db, job_id))['status'] == 'paused'
+    assert job_id not in worker._jobs
+    await worker.resume(job_id)
+    assert (await wait_done(worker, job_id, db, timeout=20))['status'] == 'done'
+
+async def test_cancel_during_recovery_keeps_job_cancelled(env, monkeypatch):
+    from aiogram.exceptions import TelegramNetworkError
+    from aiogram.methods import GetMe
+    worker, db = env['worker'], env['db']
+    job_id = await make_job(env, [('outage.txt', b'data')])
+    tried = asyncio.Event()
+    async def offline(*args, **kwargs):
+        tried.set()
+        raise TelegramNetworkError(method=GetMe(), message='offline')
+    monkeypatch.setattr(worker, '_process_item', offline)
+    await repo.update_job(db, job_id, status='queued')
+    worker.spawn(job_id)
+    await asyncio.wait_for(tried.wait(), 5)
+    await asyncio.sleep(.1)
+    await worker.cancel(job_id)
+    await asyncio.wait_for(worker._jobs[job_id], 5)
+    assert (await repo.get_job(db, job_id))['status'] == 'cancelled'
+
+async def test_watchdog_stall_retries_instead_of_cancelling(env, monkeypatch):
+    from driveup.core.worker import Cancelled
+    worker, db = env['worker'], env['db']
+    job_id = await make_job(env, [('stall.txt', b'data')])
+    original = worker._process_item
+    attempts = []
+    async def stalled(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            worker._stalled.add(job_id)
+            worker._cancel_flags[job_id].set()
+            raise Cancelled()
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(worker, '_process_item', stalled)
+    await repo.update_job(db, job_id, status='queued')
+    worker.spawn(job_id)
+    assert (await wait_done(worker, job_id, db, timeout=20))['status'] == 'done'
+    assert len(attempts) == 2

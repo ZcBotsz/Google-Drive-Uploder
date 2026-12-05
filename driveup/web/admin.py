@@ -216,13 +216,16 @@ async def set_plan(request: Request, user_id: int, body: dict = Body(...),
         return _fail("forbidden", "your role cannot change plans", 403)
     if g := await _guard(request, user, write=True):
         return g
-    days = max(1, min(3650, int(body.get("days") or 30)))
     if body.get("revoke"):
         await repo.revoke_plan(st.db, user_id)
         await _audit(request, user, "plan.revoke", str(user_id))
         return _ok(revoked=True)
-    plan_id = str(body.get("plan_id") or "pro")[:40]
-    row = await repo.grant_plan(st.db, user_id, plan_id, days)
+    plan_id = str(body.get("plan_id") or "max").strip()[:40]
+    try:
+        days = int(body.get("days", 30))
+        row = await repo.grant_plan(st.db, user_id, plan_id, days)
+    except (TypeError, ValueError) as e:
+        return _fail("invalid_plan", str(e), 400)
     await _audit(request, user, "plan.grant", str(user_id), {"plan": plan_id, "days": days})
     return _ok(grant=row)
 

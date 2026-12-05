@@ -58,6 +58,10 @@ def explain(err: Exception) -> str:
                 "TELEGRAM_FILES_URL points at the API service's file port (8080).")
     if status:
         return f"The file server answered HTTP {status} while fetching the file."
+    if "wrong file_id" in low or "temporarily unavailable" in low:
+        return ("Telegram could not find that file_id on the Bot API server — "
+                "re-send or forward the file fresh (old Cloud-API or pre-reset "
+                "file_ids cannot be downloaded by a local Bot API server).")
     if "cannot connect" in low or "connector" in low or "name or service" in low:
         return ("Could not reach the Bot API server — check TELEGRAM_API_URL / "
                 "TELEGRAM_FILES_URL (private networking, same region).")

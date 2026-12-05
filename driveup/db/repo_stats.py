@@ -38,25 +38,35 @@ async def seed_plans(db: Database, cfg=None) -> None:
     (20 MB on the cloud Bot API, 2000 MB behind a local server) instead of a
     flat 2000 MB that Telegram will always refuse.
     """
-    if await get_plan(db, "free"):
-        return
     from ..config import effective_max_file_mb
     cap = effective_max_file_mb(cfg) if cfg else 2000
     big = ["large_files_2gb"] if cap > 20 else []
-    await upsert_plan(db, "free", name="Free", price_text="—", duration_days=0,
+    if not await get_plan(db, "free"):
+        await upsert_plan(db, "free", name="Free", price_text="—", duration_days=0,
                            max_file_mb=min(cap, getattr(cfg, 'default_max_file_mb', 2000)),
                            daily_gb=getattr(cfg, 'default_daily_gb', 10),
                            concurrent=1, max_files_job=200,
                            features=["web_studio", "custom_naming"], sort=1)
-    await upsert_plan(db, "pro", name="Pro", price_text="₹99 / month", duration_days=30,
+    # Keep legacy plan IDs for existing admin grant flows, while Max is the
+    # sole advertised paid plan. Legacy tiers are not shown in the user UI.
+    if not await get_plan(db, "pro"):
+        await upsert_plan(db, "pro", name="Pro (legacy)", price_text="Legacy", duration_days=30,
                            max_file_mb=cap, daily_gb=200, concurrent=2, max_files_job=1000,
                            features=["web_studio", "custom_naming", "bulk_jobs",
-                                     "shared_drives"] + big, sort=2)
-    await upsert_plan(db, "business", name="Business", price_text="₹499 / month",
+                                     "shared_drives"] + big, sort=9)
+    if not await get_plan(db, "business"):
+        await upsert_plan(db, "business", name="Business (legacy)", price_text="Legacy",
                            duration_days=30, max_file_mb=cap, daily_gb=750, concurrent=4,
                            max_files_job=5000,
                            features=["web_studio", "custom_naming", "bulk_jobs",
-                                     "shared_drives", "presets"] + big, sort=3)
+                                     "shared_drives", "presets"] + big, sort=10)
+    if not await get_plan(db, "max"):
+        await upsert_plan(db, "max", name="Max", price_text="₹499 / month",
+                           duration_days=30, max_file_mb=cap, daily_gb=750, concurrent=4,
+                           max_files_job=5000,
+                           features=["web_studio", "custom_naming", "bulk_jobs",
+                                     "shared_drives", "presets"] + big, sort=2)
+
 
 
 async def get_plan(db: Database, plan_id: str) -> Optional[dict]:
@@ -92,8 +102,14 @@ async def effective_plan(db: Database, user_id: int) -> dict:
 
 
 async def grant_plan(db: Database, user_id: int, plan_id: str, days: int) -> dict:
+    if user_id <= 0:
+        raise ValueError("User ID must be positive")
+    if not 1 <= days <= 3650:
+        raise ValueError("Days must be between 1 and 3650")
+    if not await get_plan(db, plan_id):
+        raise ValueError("Unknown plan ID")
     now = time.time()
-    expires = now + max(1, days) * 86400
+    expires = now + days * 86400
     await db.x("INSERT INTO plan_grants(user_id,plan_id,granted_at,expires_at) VALUES(?,?,?,?) "
                "ON CONFLICT(user_id) DO UPDATE SET plan_id=excluded.plan_id, "
                "granted_at=excluded.granted_at, expires_at=excluded.expires_at",
@@ -169,11 +185,11 @@ DEFAULT_GLOBAL = {
     "lock_channel_id": "",
     "support_contact": "@ZCQXx",
     "brand_name": BRAND_NAME,
-    "plan_price_text": "₹99 / month",
+    "plan_price_text": "Max · ₹499 / month",
     "default_max_file_mb": 2000,
     "allowed_types": "",
     "chunk_mb": 8,
-    "animated_emoji": False,
+    "animated_emoji": True,
     "features": {"web_studio": True, "bulk_jobs": True, "shared_drives": True,
                  "large_files_2gb": True, "custom_naming": True, "presets": True},
 }

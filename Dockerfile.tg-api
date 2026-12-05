@@ -1,0 +1,8 @@
+FROM ghcr.io/gramiojs/telegram-bot-api:latest
+
+# Background janitor: delete already-fetched Telegram media files older than
+# 30 minutes so the persistent disk never fills up during large batches.
+# Keeps TDLib's database/binlog files untouched.
+COPY --chmod=755 scripts/tg-api-entrypoint.sh /usr/local/bin/tg-api-entrypoint.sh
+
+ENTRYPOINT ["/usr/local/bin/tg-api-entrypoint.sh"]
